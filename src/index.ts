@@ -1,21 +1,25 @@
-import Groq from "groq-sdk";
+import "dotenv/config";
 import { ChromaClient } from "chromadb";
 import { DefaultEmbeddingFunction } from "@chroma-core/default-embed";
-import dotenv from "dotenv";
+import Groq from "groq-sdk";
+import { ChatGroq } from "@langchain/groq";
+import { ChatPromptTemplate } from "@langchain/core/prompts";
+import { StringOutputParser } from "@langchain/core/output_parsers";
 
-dotenv.config();
 console.log("Groq API Key starts with:", process.env.GROQ_API_KEY?.slice(0, 7));
 
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY,
-});
-
-const chroma = new ChromaClient({
-  path: "http://localhost:8000",
-});
-
+// ---------- Initialize Clients ----------
+const chroma = new ChromaClient({ path: "http://localhost:8000" });
 const embeddingFn = new DefaultEmbeddingFunction();
 
+const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+const llm = new ChatGroq({
+  apiKey: process.env.GROQ_API_KEY!,
+  model: "llama-3.3-70b-versatile",
+  temperature: 0.9,
+});
+
+// ---------- Store Messages in Chroma ----------
 async function storeMessage(id: string, content: string) {
   const collection = await chroma.getOrCreateCollection({
     name: "chat-history",
@@ -28,6 +32,7 @@ async function storeMessage(id: string, content: string) {
   });
 }
 
+// ---------- Search for Similar Messages ----------
 async function searchSimilar(query: string) {
   const collection = await chroma.getOrCreateCollection({
     name: "chat-history",
@@ -40,29 +45,27 @@ async function searchSimilar(query: string) {
   return results.documents[0];
 }
 
-async function getChatResponse(
+// ---------- Generate Joke Without Repetition ----------
+async function getUniqueJoke(
   prompt: string,
   pastJokes: string[]
 ): Promise<string> {
-  const res = await groq.chat.completions.create({
-    model: "llama-3.3-70b-versatile",
-    messages: [
-      {
-        role: "system",
-        content: `You are a witty programming joke generator.
-Avoid repeating any of these jokes: ${pastJokes.join(" | ")}.
-Each joke must be unique and creative.`,
-      },
-      { role: "user", content: prompt },
+  const jokePrompt = ChatPromptTemplate.fromMessages([
+    [
+      "system",
+      `You are a witty programming joke generator. 
+      Avoid repeating any of these jokes: ${pastJokes.join(" | ")}.
+      Each joke must be unique and creative.`,
     ],
-    temperature: 0.9,
-    max_tokens: 200,
-  });
-  return res.choices[0]?.message?.content || "";
+    ["user", "{userPrompt}"],
+  ]);
+
+  const chain = jokePrompt.pipe(llm).pipe(new StringOutputParser());
+  return await chain.invoke({ userPrompt: prompt });
 }
 
+// ---------- Main ----------
 async function main() {
-  // Populate with richer content
   const messages = [
     "Hello, how can I help you today?",
     "Sure, I can book your appointment",
@@ -87,16 +90,15 @@ async function main() {
   const similar = await searchSimilar("I kept pc on update");
   console.log("Similar messages:", similar);
 
-  // Joke generation without repetition
+  // Generate unique jokes
   const pastJokes: string[] = [];
   for (let i = 0; i < 3; i++) {
-    const promptVariations = [
-      "Give me a vice idea.",
-      "Tell me a cracking joke.",
-      "How to brave quote.",
+    const prompts = [
+      "Tell me a programming joke.",
+      "Give me a tech humor piece.",
+      "Tell me a funny coding quote.",
     ];
-    const prompt = promptVariations[i % promptVariations.length];
-    const joke = await getChatResponse(prompt, pastJokes);
+    const joke = await getUniqueJoke(prompts[i % prompts.length], pastJokes);
     pastJokes.push(joke);
     console.log(`Joke ${i + 1}:`, joke);
   }
